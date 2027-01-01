@@ -1,0 +1,240 @@
+# -*- coding: utf-8 -*-
+"""
+FreeCAD Macro: Voron 0.2 + Tulip Hyper-Optimized 3mm Aluminum Panels,
+Airtight Full-Height PC Door, EPDM Gasket, and Wrap-Around Lift-Off Hinges.
+
+Run inside FreeCAD (Macro -> Macros -> Execute, or via FreeCAD MCP execute_code).
+Coordinate convention matches your V0.2R1 FreeCAD assembly:
+  X: -115..+115 (Left/Right frame outer faces)
+  Y: -115..+115 (Front = -115, Rear = +115)
+  Z: 49.20..377.60 (Panel Y=0 at Z=49.20, Top at Z=377.60)
+"""
+import math
+import FreeCAD as App
+import Part
+
+T_ALU = 3.0
+T_DOOR = 3.0
+T_GASKET = 2.0      # Compressed EPDM gasket thickness (3.0 mm nominal -> 2.0 mm compressed)
+FRAME_W = 230.0
+FRAME_D = 230.0
+FRONT_W = 236.0
+PANEL_H = 328.4
+Z_BASE = 49.2
+
+doc = App.ActiveDocument or App.newDocument("V02_Tulip_Optimized_Panels")
+
+grp = doc.getObject("Optimized_V2_Enclosure")
+if grp is not None:
+    for child in list(grp.Group):
+        doc.removeObject(child.Name)
+    doc.removeObject(grp.Name)
+grp = doc.addObject("App::DocumentObjectGroup", "Optimized_V2_Enclosure")
+
+def make_filleted_wire(pts2d, radii):
+    """Build closed XY wire with exact vertex fillets."""
+    n = len(pts2d)
+    edges = []
+    trims = []
+    arcs = []
+    for i in range(n):
+        p0 = pts2d[(i - 1) % n]
+        p1 = pts2d[i]
+        p2 = pts2d[(i + 1) % n]
+        r = radii[i]
+        v1 = (p0[0]-p1[0], p0[1]-p1[1])
+        v2 = (p2[0]-p1[0], p2[1]-p1[1])
+        l1, l2 = math.hypot(*v1), math.hypot(*v2)
+        u1 = (v1[0]/l1, v1[1]/l1)
+        u2 = (v2[0]/l2, v2[1]/l2)
+        ang = math.acos(max(-1.0, min(1.0, u1[0]*u2[0] + u1[1]*u2[1])))
+        if r <= 1e-6:
+            trims.append((p1, p1))
+            arcs.append(None)
+            continue
+        d = min(r / math.tan(ang/2.0), 0.48 * min(l1, l2))
+        r = d * math.tan(ang/2.0)
+        t1 = (p1[0] + u1[0]*d, p1[1] + u1[1]*d)
+        t2 = (p1[0] + u2[0]*d, p1[1] + u2[1]*d)
+        trims.append((t1, t2))
+        b = (u1[0]+u2[0], u1[1]+u2[1])
+        bl = math.hypot(*b)
+        dist_c = r / math.sin(ang/2.0)
+        c = (p1[0] + b[0]/bl*dist_c, p1[1] + b[1]/bl*dist_c)
+        # Midpoint on arc toward corner p1
+        m = (c[0] - b[0]/bl*r, c[1] - b[1]/bl*r)
+        arcs.append((t1, m, t2))
+    for i in range(n):
+        if arcs[i] is not None:
+            t1, m, t2 = arcs[i]
+            edges.append(Part.Arc(App.Vector(t1[0], t1[1], 0), App.Vector(m[0], m[1], 0), App.Vector(t2[0], t2[1], 0)).toShape())
+        a = trims[i][1]
+        b = trims[(i + 1) % n][0]
+        if math.hypot(b[0]-a[0], b[1]-a[1]) > 1e-5:
+            edges.append(Part.makeLine(App.Vector(a[0], a[1], 0), App.Vector(b[0], b[1], 0)))
+    return Part.Wire(edges)
+
+def extrude_plate(outer_pts, outer_r, holes, thickness, cutout_pts=None, cutout_r=None):
+    w_out = make_filleted_wire(outer_pts, outer_r)
+    face = Part.Face(w_out)
+    if cutout_pts is not None:
+        w_in = make_filleted_wire(cutout_pts, cutout_r)
+        face = face.cut(Part.Face(w_in))
+    solid = face.extrude(App.Vector(0, 0, thickness))
+    cyls = [Part.makeCylinder(r, thickness + 2.0, App.Vector(cx, cy, -1.0)) for (cx, cy, r) in holes]
+    if cyls:
+        solid = solid.cut(Part.makeCompound(cyls))
+    return solid
+
+def add_part(name, shape, color=(0.78, 0.80, 0.84), transparency=0):
+    obj = doc.addObject("Part::Feature", name)
+    obj.Shape = shape
+    if App.GuiUp:
+        obj.ViewObject.ShapeColor = color
+        obj.ViewObject.Transparency = transparency
+    grp.addObject(obj)
+    return obj
+
+# --- 1. SIDE PANELS (Left at X=-118..-115, Right at X=+115..+118) ---
+side_outer = [(0.0, 0.0), (FRAME_D, 0.0), (FRAME_D, PANEL_H), (0.0, PANEL_H)]
+side_holes = []
+for y in [7.5, 192.5, 240.5]:
+    for x in [28.0, 62.0, 96.0, 134.0, 168.0, 202.0]:
+        side_holes.append((x, y, 1.6))
+for x in [28.0, 71.5, 115.0, 158.5, 202.0]:
+    side_holes.append((x, 320.9, 1.6))
+for x in [7.5, FRAME_D - 7.5]:
+    for y in [24.0, 42.0, 62.0, 108.5, 155.0, 175.0, 274.0, 294.0]:
+        side_holes.append((x, y, 1.6))
+
+side_solid = extrude_plate(side_outer, [1.5]*4, side_holes, T_ALU)
+
+# Place Right Side Panel: local X=0 (rear) -> World Y=+115, local X=230 (front) -> World Y=-115
+# Wait: rotate +90 around X, then -90 around Z so local X -> -Y (rear->front), local Y -> +Z, local Z -> +X
+right_s = side_solid.copy()
+right_s.Placement = App.Placement(
+    App.Vector(FRAME_W/2.0 + T_ALU, FRAME_D/2.0, Z_BASE),
+    App.Rotation(App.Vector(0, 0, 1), -90).multiply(App.Rotation(App.Vector(1, 0, 0), 90))
+)
+add_part("ALU_Side_Right_3mm", right_s, (0.76, 0.79, 0.83))
+
+left_s = side_solid.copy()
+left_s.Placement = App.Placement(
+    App.Vector(-FRAME_W/2.0, FRAME_D/2.0, Z_BASE),
+    App.Rotation(App.Vector(0, 0, 1), -90).multiply(App.Rotation(App.Vector(1, 0, 0), 90))
+)
+add_part("ALU_Side_Left_3mm", left_s, (0.76, 0.79, 0.83))
+
+# --- 2. FRONT STRUCTURAL BEZEL (Y = -118..-115, X = -118..+118) ---
+front_outer = [(0.0, 0.0), (FRONT_W, 0.0), (FRONT_W, PANEL_H), (0.0, PANEL_H)]
+x_in_L, x_in_R = 20.0, FRONT_W - 20.0
+x_boss_L, x_boss_R = 28.0, FRONT_W - 28.0
+y_bot, y_top = 17.0, PANEL_H - 17.0
+front_cutout = [
+    (x_in_L + 35.0, y_bot), (x_in_R - 35.0, y_bot), (x_in_R, y_bot + 35.0),
+    (x_in_R, 192.0), (x_boss_R, 200.0), (x_boss_R, 248.0), (x_in_R, 256.0),
+    (x_in_R, y_top - 30.0), (x_in_R - 30.0, y_top), (x_in_L + 30.0, y_top), (x_in_L, y_top - 30.0),
+    (x_in_L, 256.0), (x_boss_L, 248.0), (x_boss_L, 200.0), (x_in_L, 192.0), (x_in_L, y_bot + 35.0),
+]
+front_cut_r = [12.0, 12.0, 12.0, 10.0, 10.0, 10.0, 10.0, 12.0, 12.0, 12.0, 12.0, 10.0, 10.0, 10.0, 10.0, 12.0]
+front_holes = []
+for x in [31.0, 65.0, 99.0, 137.0, 171.0, 205.0]:
+    front_holes.append((x, 7.5, 1.6))
+for x in [31.0, 74.5, 118.0, 161.5, 205.0]:
+    front_holes.append((x, 320.9, 1.6))
+for x in [10.5, 225.5]:
+    for y in [24.0, 58.0, 92.0, 126.0, 160.0, 184.0, 264.0, 286.0, 306.0]:
+        front_holes.append((x, y, 1.6))
+front_holes.append((10.5, 221.0, 3.25))
+front_holes.append((225.5, 212.0, 3.25))
+
+front_solid = extrude_plate(front_outer, [1.5]*4, front_holes, T_ALU, front_cutout, front_cut_r)
+# Rotate +90 around X so local X -> +X, local Y -> +Z, local Z -> -Y (frontward from Y=-115 to -118)
+front_s = front_solid.copy()
+front_s.Placement = App.Placement(
+    App.Vector(-FRONT_W/2.0, -FRAME_D/2.0, Z_BASE),
+    App.Rotation(App.Vector(1, 0, 0), 90)
+)
+add_part("ALU_Front_Bezel_3mm", front_s, (0.72, 0.76, 0.82))
+
+# --- 3. CLOSED-LOOP 6x2mm COMPRESSED EPDM GASKET RING (100% Virgin Flat Aluminum Seat!) ---
+g_out = make_filleted_wire([(14.0, 11.0), (FRONT_W-14.0, 11.0), (FRONT_W-14.0, PANEL_H-11.0), (14.0, PANEL_H-11.0)], [4.0]*4)
+g_in = make_filleted_wire([(20.0, 17.0), (FRONT_W-20.0, 17.0), (FRONT_W-20.0, PANEL_H-17.0), (20.0, PANEL_H-17.0)], [2.0]*4)
+gasket_solid = Part.Face(g_out).cut(Part.Face(g_in)).extrude(App.Vector(0, 0, T_GASKET))
+gasket_solid.Placement = App.Placement(
+    App.Vector(-FRONT_W/2.0, -FRAME_D/2.0 - T_ALU, Z_BASE),
+    App.Rotation(App.Vector(1, 0, 0), 90)
+)
+add_part("EPDM_Gasket_6x3mm_Compressed", gasket_solid, (0.12, 0.12, 0.14))
+
+# --- 4. FULL-HEIGHT POLYCARBONATE AIRTIGHT DOOR (232 x 324 x 3 mm) ---
+DW, DH = 232.0, 324.0
+dx0, dy0 = (FRONT_W - DW)/2.0, (PANEL_H - DH)/2.0
+door_outer = [(0.0, 0.0), (DW, 0.0), (DW, DH), (0.0, DH)]
+door_holes = []
+for y1, y2 in [(42.0, 62.0), (155.0, 175.0), (274.0, 294.0)]:
+    door_holes.append((DW - 6.5, y1 - dy0, 1.70))
+    door_holes.append((DW - 6.5, y2 - dy0, 1.70))
+    door_holes.append((6.5, 0.5*(y1+y2) - dy0, 1.70))
+door_holes.append((6.5, 90.0 - dy0, 1.70))
+door_holes.append((6.5, 130.0 - dy0, 1.70))
+
+door_solid = extrude_plate(door_outer, [5.0]*4, door_holes, T_DOOR)
+door_solid.Placement = App.Placement(
+    App.Vector(-DW/2.0, -FRAME_D/2.0 - T_ALU - T_GASKET, Z_BASE + dy0),
+    App.Rotation(App.Vector(1, 0, 0), 90)
+)
+add_part("PC_Full_Door_3mm", door_solid, (0.65, 0.85, 0.95), transparency=72)
+
+# --- 5. REDESIGNED WRAP-AROUND LIFT-OFF BARREL HINGES (3x Right Side, Printable ASA/PC-CF) ---
+# Frame-side leaf bolts onto Right Side Panel (X=+118) at Y_world = -107.5 (ext centerline)
+# Barrel pin center at X = +122.0, Y = -121.5 (clears door corner cleanly for 180+ deg swing!)
+PIN_X = FRAME_W/2.0 + T_ALU + 4.0                     # +122.0
+PIN_Y = -FRAME_D/2.0 - T_ALU - T_GASKET - T_DOOR/2.0  # -121.5
+PIN_R = 2.0  # Ø4 mm stainless dowel pin / M4 shoulder bolt
+
+for idx, (y1, y2) in enumerate([(42.0, 62.0), (155.0, 175.0), (274.0, 294.0)], 1):
+    z1, z2 = Z_BASE + y1, Z_BASE + y2
+    zc = 0.5 * (z1 + z2)
+    h_tot = 32.0
+    # Frame-side knuckle (lower half of barrel, carries fixed vertical Ø4 mm pin pointing UP)
+    f_plate = Part.makeBox(5.0, 22.0, h_tot, App.Vector(FRAME_W/2.0 + T_ALU, -FRAME_D/2.0 - 3.0, zc - h_tot/2.0))
+    f_arm = Part.makeBox(8.0, 10.0, h_tot/2.0 - 0.3, App.Vector(FRAME_W/2.0 + T_ALU, PIN_Y - 4.0, zc - h_tot/2.0))
+    f_knuckle = Part.makeCylinder(4.5, h_tot/2.0 - 0.3, App.Vector(PIN_X, PIN_Y, zc - h_tot/2.0))
+    f_body = f_plate.fuse(f_arm).fuse(f_knuckle)
+    # Bore M3 holes into side panel at Y_world = -107.5 (= -FRAME_D/2 + 7.5)
+    for zb in (z1, z2):
+        f_body = f_body.cut(Part.makeCylinder(1.7, 10.0, App.Vector(FRAME_W/2.0 + T_ALU - 1.0, -FRAME_D/2.0 + 7.5, zb), App.Vector(1, 0, 0)))
+    # Bore Ø4.0 mm press-fit pin hole
+    f_body = f_body.cut(Part.makeCylinder(PIN_R, h_tot, App.Vector(PIN_X, PIN_Y, zc - h_tot/2.0)))
+    add_part(f"Hinge_{idx}_FrameHalf_LiftOff", f_body, (0.90, 0.25, 0.18))
+
+    # Door-side knuckle (upper half of barrel — slips straight DOWN over the Ø4 mm pin for 1-sec lift-off!)
+    d_knuckle = Part.makeCylinder(4.5, h_tot/2.0 - 0.3, App.Vector(PIN_X, PIN_Y, zc + 0.3))
+    d_y_front = -FRAME_D/2.0 - T_ALU - T_GASKET - T_DOOR
+    d_leaf = Part.makeBox(18.0, 4.5, h_tot, App.Vector(PIN_X - 18.0, d_y_front - 4.5, zc - h_tot/2.0))
+    d_bridge = Part.makeBox(6.0, 6.0, h_tot/2.0 - 0.3, App.Vector(PIN_X - 4.0, d_y_front - 4.5, zc + 0.3))
+    d_body = d_knuckle.fuse(d_leaf).fuse(d_bridge)
+    # Slotted M3 holes at X_world = +109.5 (= +FRONT_W/2 - 8.5 -> X_door = 225.5) for gasket compression tuning!
+    for zb in (z1, z2):
+        d_body = d_body.cut(Part.makeCylinder(1.7, 12.0, App.Vector(FRONT_W/2.0 - 8.5, d_y_front - 6.0, zb), App.Vector(0, 1, 0)))
+    d_body = d_body.cut(Part.makeCylinder(PIN_R + 0.15, h_tot, App.Vector(PIN_X, PIN_Y, zc - h_tot/2.0)))
+    add_part(f"Hinge_{idx}_DoorHalf_LiftOff", d_body, (0.20, 0.22, 0.26))
+
+    # Ø4x28 Stainless Hinge Pin
+    pin = Part.makeCylinder(PIN_R, 28.0, App.Vector(PIN_X, PIN_Y, zc - 14.0))
+    add_part(f"Hinge_{idx}_SS_Pin_4x28", pin, (0.85, 0.85, 0.88))
+
+# --- 6. COMPRESSION CAM LATCH BASES (3x Left Side — uniform 6-point airtight clamping) ---
+for idx, (y1, y2) in enumerate([(42.0, 62.0), (155.0, 175.0), (274.0, 294.0)], 1):
+    z1, z2 = Z_BASE + y1, Z_BASE + y2
+    zc = 0.5 * (z1 + z2)
+    l_base = Part.makeBox(5.5, 22.0, 32.0, App.Vector(-FRAME_W/2.0 - T_ALU - 5.5, -FRAME_D/2.0 - 3.0, zc - 16.0))
+    for zb in (z1, z2):
+        l_base = l_base.cut(Part.makeCylinder(1.7, 12.0, App.Vector(-FRAME_W/2.0 - T_ALU - 6.5, -FRAME_D/2.0 + 7.5, zb), App.Vector(1, 0, 0)))
+    add_part(f"CompressionLatch_{idx}_Base", l_base, (0.90, 0.25, 0.18))
+
+doc.recompute()
+if App.GuiUp:
+    App.Gui.ActiveDocument.ActiveView.fitAll()
+print("Built Optimized V2 Voron 0.2 + Tulip 3mm Aluminum Enclosure, Full PC Door & Lift-Off Hinges!")
